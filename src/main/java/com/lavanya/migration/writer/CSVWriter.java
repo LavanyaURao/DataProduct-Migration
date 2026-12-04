@@ -95,15 +95,17 @@ public class CSVWriter {
                     }
                 }
 
-                // Periodically check compressed byte count to decide whether to roll over to a new chunk
-                if ((totalRows & 0x3FF) == 0 && maxChunkBytes > 0
-                        && currentChunk.countingOut.getBytesWritten() >= maxChunkBytes) {
-                    currentChunk.close();
-                    generatedFiles.add(currentChunk.filePath);
-                    totalCompressedBytes += Files.size(currentChunk.filePath);
+                // Periodically flush writer and check compressed byte count to roll over to a new chunk
+                if ((totalRows & 0x3FF) == 0 && maxChunkBytes > 0) {
+                    currentChunk.writer.flush();
+                    if (currentChunk.countingOut.getBytesWritten() >= maxChunkBytes) {
+                        currentChunk.close();
+                        generatedFiles.add(currentChunk.filePath);
+                        totalCompressedBytes += Files.size(currentChunk.filePath);
 
-                    partIndex++;
-                    currentChunk = openChunk(outputDir, tableName, partIndex, metaData, columnCount);
+                        partIndex++;
+                        currentChunk = openChunk(outputDir, tableName, partIndex, metaData, columnCount);
+                    }
                 }
             }
         } finally {
@@ -206,7 +208,7 @@ public class CSVWriter {
         Path filePath = outputDir.resolve(fileName);
         CountingOutputStream countingOut = new CountingOutputStream(
                 new BufferedOutputStream(Files.newOutputStream(filePath), IO_BUFFER_SIZE));
-        GZIPOutputStream gzipOut = new GZIPOutputStream(countingOut, IO_BUFFER_SIZE);
+        GZIPOutputStream gzipOut = new GZIPOutputStream(countingOut, IO_BUFFER_SIZE, true);
         BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(gzipOut, StandardCharsets.UTF_8), IO_BUFFER_SIZE);
 

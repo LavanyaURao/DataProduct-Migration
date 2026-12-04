@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
@@ -61,6 +62,48 @@ class CSVWriterTest {
                     assertEquals("1,\"Hello, \"\"World\"\"\",100", lines.get(1));
                     assertEquals("2,,250", lines.get(2));
                 }
+            }
+        }
+    }
+
+    @Test
+    void splitsLargeExtractionIntoMultipleGzipChunksWithoutRowLoss(@TempDir Path tempDir) throws Exception {
+        int totalRows = 3000;
+        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:chunktest;DB_CLOSE_DELAY=-1");
+             Statement stmt = conn.createStatement()) {
+
+            stmt.execute("CREATE TABLE Events (Id INT PRIMARY KEY, Payload VARCHAR(255))");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO Events VALUES (?, ?)")) {
+                for (int i = 1; i <= totalRows; i++) {
+                    ps.setInt(1, i);
+                    ps.setString(2, "event-payload-" + i + "-" + Integer.toHexString(i * 7919)
+                            + "-abcdefghijklmnopqrstuvwxyz-0123456789");
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+
+            // Use a tiny chunk threshold (1 KB compressed) to guarantee multi-part rollover
+            try (ResultSet rs = stmt.executeQuery("SELECT Id, Payload FROM Events ORDER BY Id")) {
+                ExtractionResult result = CSVWriter.writeChunkedGzip(rs, tempDir, "Events", 1024L, "Id");
+
+                assertEquals(totalRows, result.rowCount());
+                assertEquals(String.valueOf(totalRows), result.maxWatermarkValue());
+                assertTrue(result.generatedFiles().size() > 1,
+                        "Expected multiple GZIP chunks, got " + result.generatedFiles().size());
+
+                long reconstructedDataRows = 0;
+                for (Path chunk : result.generatedFiles()) {
+                    assertTrue(chunk.getFileName().toString().matches("Events_part_\\d{3}\\.csv\\.gz"));
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(new GZIPInputStream(Files.newInputStream(chunk)),
+                                    StandardCharsets.UTF_8))) {
+                        List<String> lines = reader.lines().toList();
+                        assertEquals("ID,PAYLOAD", lines.get(0));
+                        reconstructedDataRows += (lines.size() - 1);
+                    }
+                }
+                assertEquals(totalRows, reconstructedDataRows);
             }
         }
     }

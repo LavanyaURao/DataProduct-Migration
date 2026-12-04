@@ -138,7 +138,10 @@ public class MigrationMetadataStore {
         String lsnHex = (lastLsn != null && lastLsn.length > 0) ? HEX.formatHex(lastLsn) : null;
 
         String sql = "MERGE INTO " + watermarkTable + " tgt "
-                + "USING (SELECT ? AS TABLE_NAME, ? AS WATERMARK_COLUMN, ? AS LAST_WATERMARK, ? AS LAST_LSN_HEX) src "
+                + "USING (SELECT CAST(? AS VARCHAR(255)) AS TABLE_NAME, "
+                + "CAST(? AS VARCHAR(255)) AS WATERMARK_COLUMN, "
+                + "CAST(? AS VARCHAR(512)) AS LAST_WATERMARK, "
+                + "CAST(? AS VARCHAR(128)) AS LAST_LSN_HEX) src "
                 + "ON tgt.TABLE_NAME = src.TABLE_NAME "
                 + "WHEN MATCHED THEN UPDATE SET "
                 + "  tgt.WATERMARK_COLUMN = src.WATERMARK_COLUMN, "
