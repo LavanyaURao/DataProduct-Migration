@@ -1,87 +1,63 @@
 package com.lavanya.migration.snowflake;
 
-import com.lavanya.migration.config.ConfigLoader;
+import com.lavanya.migration.config.MigrationConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
+import java.util.stream.Stream;
 
 public class SnowflakeDDLExecutor {
 
-    public static void executeAllDDL() {
+    private static final Logger log = LoggerFactory.getLogger(SnowflakeDDLExecutor.class);
 
-        try (Connection connection = SnowflakeConnection.getConnection()) {
-
-            // Set Snowflake session context
-            Statement sessionStatement = connection.createStatement();
-
-            sessionStatement.execute(
-                    "USE ROLE " +
-                            ConfigLoader.getProperty("snowflake.role"));
-
-            sessionStatement.execute(
-                    "USE WAREHOUSE " +
-                            ConfigLoader.getProperty("snowflake.warehouse"));
-
-            sessionStatement.execute(
-                    "USE DATABASE " +
-                            ConfigLoader.getProperty("snowflake.database"));
-
-            sessionStatement.execute(
-                    "USE SCHEMA " +
-                            ConfigLoader.getProperty("snowflake.schema"));
-
-            sessionStatement.close();
-
-            // Execute all DDL files
-            Files.walk(Paths.get("output"))
-                    .filter(path -> path.toString().endsWith(".sql"))
-                    .forEach(path -> executeDDL(connection, path));
-
-            System.out.println("\n✅ All DDL files executed successfully!");
-
-        } catch (Exception e) {
-
-            System.out.println("\n❌ Failed to execute DDL files.");
-            e.printStackTrace();
-
-        }
-
+    public static void executeAllDDL() throws SQLException, ClassNotFoundException, IOException {
+        MigrationConfig config = MigrationConfig.fromConfigLoader();
+        executeAllDDL(config);
     }
 
-    private static void executeDDL(Connection connection, Path filePath) {
+    public static void executeAllDDL(MigrationConfig config)
+            throws SQLException, ClassNotFoundException, IOException {
+        Path outputDir = config.getOutputDir() != null ? config.getOutputDir() : Paths.get("output");
 
-        try {
+        try (Connection connection = SnowflakeConnection.getConnection(config)) {
+            SnowflakeConnection.configureSession(connection, config);
 
-            String fileName = filePath.getFileName().toString();
+            List<Path> sqlFiles;
+            try (Stream<Path> paths = Files.walk(outputDir)) {
+                sqlFiles = paths
+                        .filter(Files::isRegularFile)
+                        .filter(path -> path.toString().endsWith(".sql"))
+                        .sorted()
+                        .toList();
+            }
 
-            System.out.println("\nExecuting : " + fileName);
+            for (Path sqlFile : sqlFiles) {
+                executeDDLFile(connection, sqlFile);
+            }
 
-            String sql = Files.readString(filePath);
+            log.info("Executed {} DDL file(s) in Snowflake", sqlFiles.size());
+        }
+    }
 
-            Statement statement = connection.createStatement();
+    public static void executeDDLFile(Connection connection, Path filePath) throws IOException, SQLException {
+        String sql = Files.readString(filePath, StandardCharsets.UTF_8);
+        executeDDL(connection, filePath.getFileName().toString(), sql);
+    }
 
+    public static void executeDDL(Connection connection, String label, String sql) throws SQLException {
+        log.info("Executing Snowflake DDL: {}", label);
+        try (Statement statement = connection.createStatement()) {
             statement.execute(sql);
-
-            statement.close();
-
-            System.out.println("✅ Created table from : " + fileName);
-
-        } catch (IOException e) {
-
-            System.out.println("❌ Unable to read file : " + filePath.getFileName());
-            e.printStackTrace();
-
-        } catch (Exception e) {
-
-            System.out.println("❌ Failed executing : " + filePath.getFileName());
-            e.printStackTrace();
-
         }
-
+        log.info("Snowflake DDL succeeded: {}", label);
     }
-
 }

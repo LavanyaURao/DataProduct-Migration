@@ -18,7 +18,7 @@ target/
 .classpath
 .factorypath
 .project
-.settings
+.settings/
 .springBeans
 .sts4-cache
 
@@ -36,4 +36,16 @@ build/
 .vscode/
 
 ### Mac OS ###
-.DS_Storeconfig.properties
+.DS_Store
+**/.DS_Store
+
+### Project Runtime & Secrets ###
+config.properties
+*.properties
+!config.properties.example
+output/
+logs/
+*.pem
+*.p8
+*.key
+yguard-log.xml

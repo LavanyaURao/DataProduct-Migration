@@ -1,0 +1,69 @@
+# ==============================================================================
+# DataProduct-Migration Configuration Template
+# Copy this file to config.properties and populate your values.
+# Supports environment variable interpolation: ${ENV_VAR} or ${ENV_VAR:default}
+# ==============================================================================
+
+# --- Source: SQL Server / Azure SQL Database ---
+sqlserver.url=jdbc:sqlserver://<server>.database.windows.net:1433;database=<db>;encrypt=true;trustServerCertificate=false;loginTimeout=30;
+sqlserver.username=${SQLSERVER_USER:sqladmin}
+sqlserver.password=${SQLSERVER_PASSWORD}
+sqlserver.schema=dbo
+sqlserver.fetch-size=10000
+
+# --- Staging: Azure Data Lake Storage Gen2 ---
+# Supported auth modes: connection-string | sas | managed-identity
+azure.storage.auth-mode=connection-string
+azure.storage.connection-string=${AZURE_STORAGE_CONNECTION_STRING}
+# Required when auth-mode is 'sas' or 'managed-identity':
+# azure.storage.account-url=https://<storage-account>.dfs.core.windows.net
+# azure.storage.sas-token=${AZURE_STORAGE_SAS_TOKEN}
+azure.storage.file-system=migration-container
+# Optional subdirectory inside the ADLS Gen2 container (leave blank for root)
+azure.storage.directory=
+
+# --- Target: Snowflake ---
+snowflake.url=jdbc:snowflake://<account>.snowflakecomputing.com/
+snowflake.username=${SNOWFLAKE_USER}
+# Password authentication (leave empty if using key-pair authentication):
+snowflake.password=${SNOWFLAKE_PASSWORD:}
+# Key-pair authentication (recommended for production service accounts):
+# snowflake.private-key-file=/path/to/rsa_key.p8
+# snowflake.private-key-passphrase=${SNOWFLAKE_PRIVATE_KEY_PASSPHRASE:}
+snowflake.database=DATA_PRODUCT_MIGRATION
+snowflake.schema=MIGRATION
+snowflake.warehouse=COMPUTE_WH
+snowflake.role=SYSADMIN
+snowflake.stage=migration_stage
+snowflake.file-format=csv_gzip_format
+# COPY INTO ON_ERROR behavior: ABORT_STATEMENT | CONTINUE | SKIP_FILE
+snowflake.on-error=ABORT_STATEMENT
+snowflake.audit-table=MIGRATION_AUDIT
+snowflake.watermark-table=MIGRATION_WATERMARKS
+
+# --- Migration Pipeline Options ---
+# Supported modes: full | incremental | cdc
+migration.mode=full
+migration.output-dir=output
+migration.threads=4
+# Max compressed chunk size in MB (100-250 MB is optimal for Snowflake COPY INTO)
+migration.chunk-size-mb=128
+# Stream directly from JDBC to .csv.gz (set false to also emit plain .csv files)
+migration.stream-gzip=true
+# Optional comma-separated include/exclude table filters
+migration.tables=
+migration.exclude-tables=
+# Watermark column for 'incremental' mode (global default or per-table override)
+migration.watermark-column=UpdatedAt
+# migration.watermark.Employees=LastModifiedDate
+# migration.watermark.Orders=OrderId
+# CDC strategy for 'cdc' mode: native-cdc | change-tracking
+migration.cdc-strategy=native-cdc
+# Validate source vs target row counts after load
+migration.validate=true
+# Keep local staging files in output-dir after successful upload and load
+migration.keep-local-files=false
+# Preview mode: generate DDLs locally without touching ADLS or Snowflake
+migration.dry-run=false
+# Skip tables already marked SUCCESS in MIGRATION_AUDIT for the latest run
+migration.resume=false

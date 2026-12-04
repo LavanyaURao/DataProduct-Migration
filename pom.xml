@@ -9,12 +9,18 @@
 
     <groupId>com.lavanya</groupId>
     <artifactId>DataProductMigration</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>2.0.0</version>
+    <name>DataProduct-Migration</name>
+    <description>Production-grade SQL Server to Snowflake migration pipeline supporting full historical loads, watermark incremental loads, and CDC.</description>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <slf4j.version>2.0.16</slf4j.version>
+        <logback.version>1.5.12</logback.version>
+        <jackson.version>2.18.1</jackson.version>
+        <junit.version>5.11.3</junit.version>
+        <mockito.version>5.14.2</mockito.version>
     </properties>
 
     <dependencies>
@@ -33,6 +39,13 @@
             <version>12.20.0</version>
         </dependency>
 
+        <!-- Azure Identity (Managed Identity / DefaultAzureCredential support) -->
+        <dependency>
+            <groupId>com.azure</groupId>
+            <artifactId>azure-identity</artifactId>
+            <version>1.14.2</version>
+        </dependency>
+
         <!-- Snowflake JDBC Driver -->
         <dependency>
             <groupId>net.snowflake</groupId>
@@ -40,32 +53,95 @@
             <version>3.21.0</version>
         </dependency>
 
+        <!-- CLI Framework -->
+        <dependency>
+            <groupId>info.picocli</groupId>
+            <artifactId>picocli</artifactId>
+            <version>4.7.6</version>
+        </dependency>
+
+        <!-- Structured Logging (SLF4J + Logback) -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>${slf4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <version>${logback.version}</version>
+        </dependency>
+
+        <!-- JSON Serialization for Reconciliation & Audit Reports -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
+
+        <!-- Unit & Integration Testing -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>${mockito.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${mockito.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.3.232</version>
+            <scope>test</scope>
+        </dependency>
+
     </dependencies>
 
     <build>
-
         <plugins>
 
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>17</release>
+                </configuration>
+            </plugin>
 
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.1</version>
+            </plugin>
+
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.5.0</version>
-
+                <version>3.6.0</version>
                 <executions>
-
                     <execution>
-
                         <phase>package</phase>
-
                         <goals>
                             <goal>shade</goal>
                         </goals>
-
                         <configuration>
-
                             <createDependencyReducedPom>false</createDependencyReducedPom>
-
                             <filters>
                                 <filter>
                                     <artifact>*:*</artifact>
@@ -73,26 +149,80 @@
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/LICENSE*</exclude>
+                                        <exclude>META-INF/NOTICE*</exclude>
                                     </excludes>
                                 </filter>
                             </filters>
-
                             <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>com.lavanya.migration.Main</mainClass>
                                 </transformer>
                             </transformers>
-
                         </configuration>
-
                     </execution>
-
                 </executions>
-
             </plugin>
 
         </plugins>
-
     </build>
+
+    <profiles>
+        <!-- Optional release profile for bytecode obfuscation using yGuard: mvn clean package -Pobfuscate -->
+        <profile>
+            <id>obfuscate</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
+                        <version>3.1.0</version>
+                        <executions>
+                            <execution>
+                                <id>yguard-obfuscate</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>run</goal>
+                                </goals>
+                                <configuration>
+                                    <target>
+                                        <taskdef name="yguard"
+                                                 classname="com.yworks.yguard.YGuardTask"
+                                                 classpathref="maven.plugin.classpath"/>
+                                        <yguard>
+                                            <inoutpair in="${project.build.directory}/original-${project.build.finalName}.jar"
+                                                       out="${project.build.directory}/${project.build.finalName}-obfuscated.jar"/>
+                                            <externalclasses>
+                                                <path refid="maven.compile.classpath"/>
+                                            </externalclasses>
+                                            <rename logfile="${project.build.directory}/yguard-log.xml">
+                                                <keep>
+                                                    <attribute name="RuntimeVisibleAnnotations"/>
+                                                    <class name="com.lavanya.migration.Main" methods="public" fields="private"/>
+                                                    <class classes="public" methods="public" fields="public">
+                                                        <patternset>
+                                                            <include name="com.lavanya.migration.model.**"/>
+                                                        </patternset>
+                                                    </class>
+                                                </keep>
+                                            </rename>
+                                        </yguard>
+                                    </target>
+                                </configuration>
+                            </execution>
+                        </executions>
+                        <dependencies>
+                            <dependency>
+                                <groupId>com.yworks</groupId>
+                                <artifactId>yguard</artifactId>
+                                <version>5.0.0</version>
+                            </dependency>
+                        </dependencies>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 
 </project>

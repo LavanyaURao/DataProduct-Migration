@@ -1,115 +1,168 @@
 package com.lavanya.migration.storage;
 
+import com.azure.identity.DefaultAzureCredentialBuilder;
 import com.azure.storage.file.datalake.DataLakeFileClient;
 import com.azure.storage.file.datalake.DataLakeFileSystemClient;
 import com.azure.storage.file.datalake.DataLakeServiceClient;
 import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
-import com.lavanya.migration.config.ConfigLoader;
+import com.lavanya.migration.config.MigrationConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Stream;
 
 public class AzureStorageUploader {
 
-    private static DataLakeFileSystemClient fileSystemClient;
+    private static final Logger log = LoggerFactory.getLogger(AzureStorageUploader.class);
 
-    // Initialize connection to Azure Data Lake Storage
+    private static volatile DataLakeFileSystemClient defaultFileSystemClient;
+    private static volatile String defaultDirectory = "";
+
+    private final DataLakeFileSystemClient fileSystemClient;
+    private final String directory;
+
+    public AzureStorageUploader(MigrationConfig config) {
+        this.fileSystemClient = buildFileSystemClient(config);
+        this.directory = normalizeDirectory(config.getAzureDirectory());
+    }
+
+    /**
+     * Backward-compatible static initializer.
+     */
     public static void initialize() {
-
-        try {
-
-            String connectionString =
-                    ConfigLoader.getProperty("azure.storage.connection-string");
-
-            String fileSystem =
-                    ConfigLoader.getProperty("azure.storage.file-system");
-
-            DataLakeServiceClient serviceClient =
-                    new DataLakeServiceClientBuilder()
-                            .connectionString(connectionString)
-                            .buildClient();
-
-            fileSystemClient =
-                    serviceClient.getFileSystemClient(fileSystem);
-
-            System.out.println("✅ Connected to Azure Data Lake Storage");
-
-        } catch (Exception e) {
-
-            System.out.println("❌ Unable to connect to Azure Data Lake Storage");
-            e.printStackTrace();
-
-        }
-
+        MigrationConfig config = MigrationConfig.fromConfigLoader();
+        defaultFileSystemClient = buildFileSystemClient(config);
+        defaultDirectory = normalizeDirectory(config.getAzureDirectory());
     }
 
-    // Upload a single GZIP file
-    public static void uploadFile(Path filePath) {
-
-        try {
-
-            String fileName = filePath.getFileName().toString();
-
-            System.out.println("Uploading : " + fileName);
-
-            DataLakeFileClient fileClient =
-                    fileSystemClient.getFileClient(fileName);
-
-            // Create file if it doesn't already exist
-            if (!fileClient.exists()) {
-                fileClient.create();
-            }
-
-            try (FileInputStream inputStream =
-                         new FileInputStream(filePath.toFile())) {
-
-                fileClient.upload(inputStream,
-                        filePath.toFile().length(),
-                        true);
-
-            }
-
-            System.out.println("✅ Uploaded : " + fileName);
-
-        } catch (IOException e) {
-
-            System.out.println("❌ Failed to upload : "
-                    + filePath.getFileName());
-
-            e.printStackTrace();
-
-        } catch (Exception e) {
-
-            System.out.println("❌ Error uploading : "
-                    + filePath.getFileName());
-
-            e.printStackTrace();
-
+    /**
+     * Backward-compatible static upload of all .gz files in output/.
+     */
+    public static void uploadAllFiles() throws IOException {
+        if (defaultFileSystemClient == null) {
+            throw new IllegalStateException("AzureStorageUploader has not been initialized.");
         }
-
-    }
-
-    // Upload all GZIP files present in the output folder
-    public static void uploadAllFiles() {
-
-        try {
-
-            Files.walk(Paths.get("output"))
+        try (Stream<Path> paths = Files.walk(Paths.get("output"))) {
+            List<Path> gzFiles = paths
+                    .filter(Files::isRegularFile)
                     .filter(path -> path.toString().endsWith(".gz"))
-                    .forEach(AzureStorageUploader::uploadFile);
-
-            System.out.println("\n✅ All GZIP files uploaded successfully!");
-
-        } catch (IOException e) {
-
-            System.out.println("❌ Failed to scan output folder.");
-            e.printStackTrace();
-
+                    .toList();
+            for (Path gzFile : gzFiles) {
+                uploadToClient(defaultFileSystemClient, defaultDirectory, gzFile);
+            }
         }
-
     }
 
+    /**
+     * Thread-safe upload of one or more GZIP chunk files for a table.
+     * Returns the relative remote paths inside the ADLS Gen2 container.
+     */
+    public List<String> uploadFiles(List<Path> files) throws IOException {
+        List<String> remotePaths = new ArrayList<>();
+        for (Path file : files) {
+            String remotePath = uploadToClient(fileSystemClient, directory, file);
+            remotePaths.add(remotePath);
+        }
+        return remotePaths;
+    }
+
+    public String uploadFile(Path filePath) throws IOException {
+        return uploadToClient(fileSystemClient, directory, filePath);
+    }
+
+    private static String uploadToClient(DataLakeFileSystemClient fsClient,
+                                         String directory,
+                                         Path filePath) throws IOException {
+        String fileName = filePath.getFileName().toString();
+        String remotePath = directory.isEmpty() ? fileName : directory + "/" + fileName;
+        long sizeBytes = Files.size(filePath);
+
+        log.info("Uploading {} ({} bytes) to ADLS Gen2 path '{}'", fileName, sizeBytes, remotePath);
+
+        DataLakeFileClient fileClient = fsClient.getFileClient(remotePath);
+        if (!fileClient.exists()) {
+            fileClient.create();
+        }
+
+        try (InputStream inputStream = Files.newInputStream(filePath)) {
+            fileClient.upload(inputStream, sizeBytes, true);
+        }
+
+        log.info("Uploaded {} to ADLS Gen2", remotePath);
+        return remotePath;
+    }
+
+    private static DataLakeFileSystemClient buildFileSystemClient(MigrationConfig config) {
+        String fileSystem = config.getAzureFileSystem();
+        if (fileSystem == null || fileSystem.isBlank()) {
+            throw new IllegalStateException("Missing required configuration property: 'azure.storage.file-system'");
+        }
+
+        String authMode = config.getAzureAuthMode() == null
+                ? "connection-string"
+                : config.getAzureAuthMode().trim().toLowerCase();
+
+        DataLakeServiceClientBuilder builder = new DataLakeServiceClientBuilder();
+
+        switch (authMode) {
+            case "connection-string" -> {
+                if (config.getAzureConnectionString() == null || config.getAzureConnectionString().isBlank()) {
+                    throw new IllegalStateException(
+                            "Missing required configuration property: 'azure.storage.connection-string'");
+                }
+                builder.connectionString(config.getAzureConnectionString());
+                log.info("Connecting to ADLS Gen2 using connection string (container='{}')", fileSystem);
+            }
+            case "sas" -> {
+                requireAccountUrl(config);
+                if (config.getAzureSasToken() == null || config.getAzureSasToken().isBlank()) {
+                    throw new IllegalStateException(
+                            "Missing required configuration property: 'azure.storage.sas-token'");
+                }
+                builder.endpoint(config.getAzureAccountUrl()).sasToken(config.getAzureSasToken());
+                log.info("Connecting to ADLS Gen2 using SAS token (container='{}')", fileSystem);
+            }
+            case "managed-identity", "default-credential" -> {
+                requireAccountUrl(config);
+                builder.endpoint(config.getAzureAccountUrl())
+                        .credential(new DefaultAzureCredentialBuilder().build());
+                log.info("Connecting to ADLS Gen2 using DefaultAzureCredential / Managed Identity (container='{}')",
+                        fileSystem);
+            }
+            default -> throw new IllegalArgumentException(
+                    "Unsupported azure.storage.auth-mode: '" + authMode
+                            + "'. Valid values: connection-string, sas, managed-identity");
+        }
+
+        DataLakeServiceClient serviceClient = builder.buildClient();
+        return serviceClient.getFileSystemClient(fileSystem);
+    }
+
+    private static void requireAccountUrl(MigrationConfig config) {
+        if (config.getAzureAccountUrl() == null || config.getAzureAccountUrl().isBlank()) {
+            throw new IllegalStateException(
+                    "Missing required configuration property: 'azure.storage.account-url'");
+        }
+    }
+
+    private static String normalizeDirectory(String dir) {
+        if (dir == null || dir.isBlank()) {
+            return "";
+        }
+        String trimmed = dir.trim();
+        while (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1);
+        }
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
 }

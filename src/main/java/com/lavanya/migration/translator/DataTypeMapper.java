@@ -2,83 +2,65 @@ package com.lavanya.migration.translator;
 
 public class DataTypeMapper {
 
+    private static final int SNOWFLAKE_MAX_VARCHAR_LENGTH = 16_777_216;
+    private static final int SNOWFLAKE_MAX_NUMBER_PRECISION = 38;
+
     public static String mapToSnowflakeType(String sqlServerType,
                                             int columnSize,
                                             int decimalDigits) {
-
-        sqlServerType = sqlServerType.toUpperCase();
-
-        switch (sqlServerType) {
-
-            case "INT":
-                return "INTEGER";
-
-            case "BIGINT":
-                return "BIGINT";
-
-            case "SMALLINT":
-                return "SMALLINT";
-
-            case "TINYINT":
-                return "NUMBER(3)";
-
-            case "BIT":
-                return "BOOLEAN";
-
-            case "FLOAT":
-                return "FLOAT";
-
-            case "REAL":
-                return "FLOAT";
-
-            case "DECIMAL":
-            case "NUMERIC":
-                return "NUMBER(" + columnSize + "," + decimalDigits + ")";
-
-            case "MONEY":
-                return "NUMBER(19,4)";
-
-            case "SMALLMONEY":
-                return "NUMBER(10,4)";
-
-            case "CHAR":
-                return "CHAR(" + columnSize + ")";
-
-            case "NCHAR":
-                return "CHAR(" + columnSize + ")";
-
-            case "VARCHAR":
-                return "VARCHAR(" + columnSize + ")";
-
-            case "NVARCHAR":
-                return "VARCHAR(" + columnSize + ")";
-
-            case "TEXT":
-            case "NTEXT":
-                return "VARCHAR";
-
-            case "DATE":
-                return "DATE";
-
-            case "TIME":
-                return "TIME";
-
-            case "DATETIME":
-            case "DATETIME2":
-            case "SMALLDATETIME":
-                return "TIMESTAMP_NTZ";
-
-            case "UNIQUEIDENTIFIER":
-                return "VARCHAR(36)";
-
-            case "BINARY":
-            case "VARBINARY":
-                return "BINARY";
-
-            default:
-                return "VARCHAR";
+        if (sqlServerType == null || sqlServerType.isBlank()) {
+            return "VARCHAR";
         }
 
+        // Normalize SQL Server JDBC metadata types such as "int identity", "bigint() identity", "numeric() identity"
+        String normalized = sqlServerType.trim().toUpperCase()
+                .replace(" IDENTITY", "")
+                .replace("()", "")
+                .trim();
+
+        return switch (normalized) {
+            case "INT", "INTEGER" -> "INTEGER";
+            case "BIGINT" -> "BIGINT";
+            case "SMALLINT" -> "SMALLINT";
+            case "TINYINT" -> "NUMBER(3)";
+            case "BIT", "BOOLEAN" -> "BOOLEAN";
+            case "FLOAT", "REAL", "DOUBLE", "DOUBLE PRECISION" -> "FLOAT";
+
+            case "DECIMAL", "NUMERIC" -> {
+                int precision = (columnSize <= 0)
+                        ? SNOWFLAKE_MAX_NUMBER_PRECISION
+                        : Math.min(columnSize, SNOWFLAKE_MAX_NUMBER_PRECISION);
+                int scale = Math.max(0, Math.min(decimalDigits, precision));
+                yield "NUMBER(" + precision + "," + scale + ")";
+            }
+
+            case "MONEY" -> "NUMBER(19,4)";
+            case "SMALLMONEY" -> "NUMBER(10,4)";
+
+            case "CHAR", "NCHAR", "CHARACTER" -> formatStringType("CHAR", columnSize);
+            case "VARCHAR", "NVARCHAR", "CHARACTER VARYING" -> formatStringType("VARCHAR", columnSize);
+            case "TEXT", "NTEXT", "CLOB" -> "VARCHAR";
+
+            case "DATE" -> "DATE";
+            case "TIME" -> "TIME";
+            case "DATETIME", "DATETIME2", "SMALLDATETIME", "TIMESTAMP" -> "TIMESTAMP_NTZ";
+            case "DATETIMEOFFSET", "TIMESTAMP WITH TIME ZONE" -> "TIMESTAMP_TZ";
+
+            case "UNIQUEIDENTIFIER", "UUID" -> "VARCHAR(36)";
+            case "XML", "JSON" -> "VARIANT";
+            case "GEOGRAPHY", "GEOMETRY" -> "GEOGRAPHY";
+
+            case "BINARY", "VARBINARY", "IMAGE", "ROWVERSION", "BLOB" -> "BINARY";
+
+            default -> "VARCHAR";
+        };
     }
 
+    private static String formatStringType(String baseType, int columnSize) {
+        // SQL Server VARCHAR(MAX) / NVARCHAR(MAX) report 2147483647, 1073741823, or <= 0
+        if (columnSize <= 0 || columnSize >= 1_073_741_823 || columnSize > SNOWFLAKE_MAX_VARCHAR_LENGTH) {
+            return "VARCHAR";
+        }
+        return baseType + "(" + columnSize + ")";
+    }
 }
